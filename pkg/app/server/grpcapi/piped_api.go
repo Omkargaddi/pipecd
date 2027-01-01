@@ -103,7 +103,6 @@ type PipedAPI struct {
 	unregisteredAppStore      unregisteredappstore.Store
 	appSharedObjectStore      applicationsharedobjectstore.Store
 
-	appPipedCache        cache.Cache
 	deploymentPipedCache cache.Cache
 	pipedStatCache       cache.Cache
 
@@ -126,7 +125,6 @@ func NewPipedAPI(ctx context.Context, ds datastore.DataStore, sc cache.Cache, sl
 		commandOutputPutter:       cop,
 		unregisteredAppStore:      uas,
 		appSharedObjectStore:      aso,
-		appPipedCache:             memorycache.NewTTLCache(ctx, 24*time.Hour, 3*time.Hour),
 		deploymentPipedCache:      memorycache.NewTTLCache(ctx, 24*time.Hour, 3*time.Hour),
 		pipedStatCache:            hc,
 		webBaseURL:                webBaseURL,
@@ -307,13 +305,13 @@ func (a *PipedAPI) GetApplicationMostRecentDeployment(ctx context.Context, req *
 	if err != nil {
 		return nil, err
 	}
-	if err := a.validateAppBelongsToPiped(ctx, req.ApplicationId, pipedID); err != nil {
-		return nil, err
-	}
 
 	app, err := a.applicationStore.Get(ctx, req.ApplicationId)
 	if err != nil {
 		return nil, gRPCStoreError(err, fmt.Sprintf("get application %s", req.ApplicationId))
+	}
+	if app.PipedId != pipedID {
+		return nil, status.Error(codes.PermissionDenied, "requested application doesn't belong to the piped")
 	}
 
 	if req.Status == model.DeploymentStatus_DEPLOYMENT_SUCCESS && app.MostRecentlySuccessfulDeployment != nil {
@@ -1179,20 +1177,11 @@ func (a *PipedAPI) InChainDeploymentPlannable(ctx context.Context, req *pipedser
 // validateAppBelongsToPiped checks if the given application belongs to the given piped.
 // It gives back an error unless the application belongs to the piped.
 func (a *PipedAPI) validateAppBelongsToPiped(ctx context.Context, appID, pipedID string) error {
-	pid, err := a.appPipedCache.Get(appID)
-	if err == nil {
-		if pid != pipedID {
-			return status.Error(codes.PermissionDenied, "requested application doesn't belong to the piped")
-		}
-		return nil
-	}
-
+	// An application's piped can change, so read its current owner from the datastore.
 	app, err := a.applicationStore.Get(ctx, appID)
 	if err != nil {
 		return gRPCStoreError(err, fmt.Sprintf("get application %s", appID))
 	}
-
-	a.appPipedCache.Put(appID, app.PipedId)
 
 	if app.PipedId != pipedID {
 		return status.Error(codes.PermissionDenied, "requested application doesn't belong to the piped")

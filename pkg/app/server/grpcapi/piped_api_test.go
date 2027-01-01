@@ -15,108 +15,123 @@
 package grpcapi
 
 import (
+	"context"
 	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"go.uber.org/mock/gomock"
+	"go.uber.org/zap"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 
+	"github.com/pipe-cd/pipecd/pkg/app/server/service/pipedservice"
 	"github.com/pipe-cd/pipecd/pkg/cache"
 	"github.com/pipe-cd/pipecd/pkg/cache/cachetest"
 	"github.com/pipe-cd/pipecd/pkg/datastore"
 	"github.com/pipe-cd/pipecd/pkg/datastore/datastoretest"
 	"github.com/pipe-cd/pipecd/pkg/model"
+	"github.com/pipe-cd/pipecd/pkg/rpc/rpcauth"
 )
 
 func TestValidateAppBelongsToPiped(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	ctx := t.Context()
+	t.Parallel()
 
 	tests := []struct {
-		name             string
-		appID            string
-		pipedID          string
-		appPipedCache    cache.Cache
-		applicationStore datastore.ApplicationStore
-		wantErr          bool
+		name     string
+		pipedID  string
+		app      *model.Application
+		storeErr error
+		wantCode codes.Code
 	}{
 		{
-			name:    "valid with cached value",
-			appID:   "appID",
-			pipedID: "pipedID",
-			appPipedCache: func() cache.Cache {
-				c := cachetest.NewMockCache(ctrl)
-				c.EXPECT().
-					Get("appID").Return("pipedID", nil)
-				return c
-			}(),
-			wantErr: false,
+			name:     "valid owner",
+			pipedID:  "pipedID",
+			app:      &model.Application{PipedId: "pipedID"},
+			wantCode: codes.OK,
 		},
 		{
-			name:    "invalid with cached value",
-			appID:   "appID",
-			pipedID: "wrong",
-			appPipedCache: func() cache.Cache {
-				c := cachetest.NewMockCache(ctrl)
-				c.EXPECT().
-					Get("appID").Return("pipedID", nil)
-				return c
-			}(),
-			wantErr: true,
+			name:     "invalid owner",
+			pipedID:  "wrong",
+			app:      &model.Application{PipedId: "pipedID"},
+			wantCode: codes.PermissionDenied,
 		},
 		{
-			name:    "valid with stored value",
-			appID:   "appID",
-			pipedID: "pipedID",
-			appPipedCache: func() cache.Cache {
-				c := cachetest.NewMockCache(ctrl)
-				c.EXPECT().
-					Get("appID").Return("", errors.New("not found"))
-				c.EXPECT().
-					Put("appID", "pipedID").Return(nil)
-				return c
-			}(),
-			applicationStore: func() datastore.ApplicationStore {
-				s := datastoretest.NewMockApplicationStore(ctrl)
-				s.EXPECT().
-					Get(gomock.Any(), "appID").Return(&model.Application{PipedId: "pipedID"}, nil)
-				return s
-			}(),
-			wantErr: false,
+			name:     "application not found",
+			pipedID:  "pipedID",
+			storeErr: datastore.ErrNotFound,
+			wantCode: codes.NotFound,
 		},
 		{
-			name:    "invalid with stored value",
-			appID:   "appID",
-			pipedID: "wrong",
-			appPipedCache: func() cache.Cache {
-				c := cachetest.NewMockCache(ctrl)
-				c.EXPECT().
-					Get("appID").Return("", errors.New("not found"))
-				c.EXPECT().
-					Put("appID", "pipedID").Return(nil)
-				return c
-			}(),
-			applicationStore: func() datastore.ApplicationStore {
-				s := datastoretest.NewMockApplicationStore(ctrl)
-				s.EXPECT().
-					Get(gomock.Any(), "appID").Return(&model.Application{PipedId: "pipedID"}, nil)
-				return s
-			}(),
-			wantErr: true,
+			name:     "datastore error",
+			pipedID:  "pipedID",
+			storeErr: errors.New("datastore unavailable"),
+			wantCode: codes.Internal,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			api := &PipedAPI{
-				appPipedCache:    tt.appPipedCache,
-				applicationStore: tt.applicationStore,
-			}
-			err := api.validateAppBelongsToPiped(ctx, tt.appID, tt.pipedID)
-			assert.Equal(t, tt.wantErr, err != nil)
+			t.Parallel()
+			ctx := t.Context()
+			store := datastoretest.NewMockApplicationStore(gomock.NewController(t))
+			store.EXPECT().Get(ctx, "appID").Return(tt.app, tt.storeErr)
+			api := &PipedAPI{applicationStore: store}
+			err := api.validateAppBelongsToPiped(ctx, "appID", tt.pipedID)
+			assert.Equal(t, tt.wantCode, status.Code(err))
 		})
 	}
+}
+
+func TestValidateAppBelongsToPipedAfterReassignment(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := datastoretest.NewMockApplicationStore(gomock.NewController(t))
+	pipedID := "old-piped"
+	store.EXPECT().Get(ctx, "appID").DoAndReturn(func(context.Context, string) (*model.Application, error) {
+		return &model.Application{PipedId: pipedID}, nil
+	}).Times(3)
+	api := &PipedAPI{applicationStore: store}
+
+	assert.NoError(t, api.validateAppBelongsToPiped(ctx, "appID", "old-piped"))
+
+	pipedID = "new-piped"
+	assert.Equal(t, codes.PermissionDenied, status.Code(api.validateAppBelongsToPiped(ctx, "appID", "old-piped")))
+	assert.NoError(t, api.validateAppBelongsToPiped(ctx, "appID", "new-piped"))
+}
+
+type acceptingPipedTokenVerifier struct{}
+
+func (acceptingPipedTokenVerifier) Verify(context.Context, string, string, string) error {
+	return nil
+}
+
+func TestGetApplicationMostRecentDeployment(t *testing.T) {
+	t.Parallel()
+	store := datastoretest.NewMockApplicationStore(gomock.NewController(t))
+	deployment := &model.ApplicationDeploymentReference{DeploymentId: "deploymentID"}
+	store.EXPECT().Get(gomock.Any(), "appID").Return(&model.Application{
+		PipedId:                          "pipedID",
+		MostRecentlySuccessfulDeployment: deployment,
+	}, nil).Times(2)
+	api := &PipedAPI{applicationStore: store}
+	interceptor := rpcauth.PipedTokenUnaryServerInterceptor(acceptingPipedTokenVerifier{}, zap.NewNop())
+	req := &pipedservice.GetApplicationMostRecentDeploymentRequest{
+		ApplicationId: "appID",
+		Status:        model.DeploymentStatus_DEPLOYMENT_SUCCESS,
+	}
+	call := func(pipedID string) (any, error) {
+		ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("authorization", "PIPED-TOKEN "+rpcauth.MakePipedToken("projectID", pipedID, "key")))
+		return interceptor(ctx, req, nil, func(ctx context.Context, _ any) (any, error) {
+			return api.GetApplicationMostRecentDeployment(ctx, req)
+		})
+	}
+
+	resp, err := call("pipedID")
+	assert.NoError(t, err)
+	assert.Equal(t, &pipedservice.GetApplicationMostRecentDeploymentResponse{Deployment: deployment}, resp)
+	_, err = call("other-piped")
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
 }
 
 func TestValidateDeploymentBelongsToPiped(t *testing.T) {
