@@ -14,8 +14,9 @@ spec:
         with:
           duration: 10m
           logs:
-            - query: 'logName = "projects/demo/logs/error'
+            - query: 'logName = "projects/demo/logs/error"'
               interval: 1m
               provider: stackdriver-dev
+              skipOnNoData: true
       - name: K8S_PRIMARY_ROLLOUT
       - name: K8S_CANARY_CLEAN

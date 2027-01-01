@@ -16,21 +16,45 @@ package stackdriver
 
 import (
 	"context"
-	"time"
+	"fmt"
+
+	"cloud.google.com/go/auth/credentials"
+	"google.golang.org/api/logging/v2"
+	"google.golang.org/api/option"
+
+	"github.com/pipe-cd/pipecd/pkg/app/piped/analysisprovider/log"
 )
 
 const ProviderType = "StackdriverLogging"
 
 // Provider is a client for stackdriver.
 type Provider struct {
-	serviceAccount []byte
-
-	timeout time.Duration
+	entries      *logging.EntriesService
+	resourceName string
 }
 
 func NewProvider(serviceAccount []byte) (*Provider, error) {
+	ctx := context.Background()
+	creds, err := credentials.NewCredentialsFromJSON(credentials.ServiceAccount, serviceAccount, &credentials.DetectOptions{
+		Scopes: []string{logging.LoggingReadScope},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("load Cloud Logging credentials: %w", err)
+	}
+	projectID, err := creds.ProjectID(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read Cloud Logging project ID: %w", err)
+	}
+	if projectID == "" {
+		return nil, fmt.Errorf("Cloud Logging service account is missing project_id")
+	}
+	service, err := logging.NewService(ctx, option.WithAuthCredentials(creds))
+	if err != nil {
+		return nil, fmt.Errorf("create Cloud Logging client: %w", err)
+	}
 	return &Provider{
-		serviceAccount: serviceAccount,
+		entries:      service.Entries,
+		resourceName: "projects/" + projectID,
 	}, nil
 }
 
@@ -39,5 +63,31 @@ func (p *Provider) Type() string {
 }
 
 func (p *Provider) Evaluate(ctx context.Context, query string) (bool, string, error) {
-	return false, "", nil
+	request := &logging.ListLogEntriesRequest{
+		ResourceNames: []string{p.resourceName},
+		Filter:        query,
+		OrderBy:       "timestamp desc",
+	}
+	foundEntries := false
+	for {
+		response, err := p.entries.List(request).Fields("entries(severity)", "nextPageToken").Context(ctx).Do()
+		if err != nil {
+			return false, "", fmt.Errorf("list Cloud Logging entries: %w", err)
+		}
+		for _, entry := range response.Entries {
+			foundEntries = true
+			switch entry.Severity {
+			case "ERROR", "CRITICAL", "ALERT", "EMERGENCY":
+				return false, fmt.Sprintf("found a log entry with severity %s", entry.Severity), nil
+			}
+		}
+		if response.NextPageToken == "" {
+			break
+		}
+		request.PageToken = response.NextPageToken
+	}
+	if !foundEntries {
+		return false, "", log.ErrNoDataFound
+	}
+	return true, "no error logs found", nil
 }

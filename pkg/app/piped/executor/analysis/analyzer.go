@@ -22,6 +22,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/pipe-cd/pipecd/pkg/app/piped/analysisprovider/log"
 	"github.com/pipe-cd/pipecd/pkg/app/piped/analysisprovider/metrics"
 	"github.com/pipe-cd/pipecd/pkg/app/piped/executor"
 )
@@ -85,7 +86,7 @@ func (a *analyzer) run(ctx context.Context) error {
 			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == context.DeadlineExceeded {
 				return nil
 			}
-			if errors.Is(err, metrics.ErrNoDataFound) && a.skipOnNoData {
+			if a.skipOnNoData && (errors.Is(err, metrics.ErrNoDataFound) || errors.Is(err, log.ErrNoDataFound)) {
 				a.logPersister.Infof("[%s] The query result evaluation was skipped because \"skipOnNoData\" is true even though no data returned. Reason: %v. Performed query: %q", a.id, err, a.query)
 				continue
 			}

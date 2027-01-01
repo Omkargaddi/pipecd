@@ -3,6 +3,7 @@ module github.com/pipe-cd/pipecd
 go 1.26.2
 
 require (
+	cloud.google.com/go/auth v0.24.4
 	cloud.google.com/go/firestore v1.29.2
 	cloud.google.com/go/profiler v0.7.2
 	cloud.google.com/go/secretmanager v1.24.0
@@ -72,7 +73,6 @@ require (
 require (
 	cel.dev/expr v0.25.3 // indirect
 	cloud.google.com/go v0.123.0 // indirect
-	cloud.google.com/go/auth v0.24.4 // indirect
 	cloud.google.com/go/auth/oauth2adapt v0.3.1 // indirect
 	cloud.google.com/go/compute/metadata v0.10.0 // indirect
 	cloud.google.com/go/iam v1.15.1 // indirect

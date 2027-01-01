@@ -16,13 +16,17 @@ package log
 
 import (
 	"context"
+	"errors"
 )
+
+// ErrNoDataFound indicates that the query matched no log entries.
+var ErrNoDataFound = errors.New("no log entries matched the query")
 
 // Provider represents a client for log provider which provides logs for analysis.
 type Provider interface {
 	Type() string
 	// Evaluate runs the given query against the log provider,
 	// and then checks if there is at least one error log.
-	// Returns the result reason if non-error occurred.
+	// It returns ErrNoDataFound when the query matches no entries.
 	Evaluate(ctx context.Context, query string) (result bool, reason string, err error)
 }

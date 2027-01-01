@@ -232,6 +232,11 @@ func (e *Executor) newAnalyzerForLog(i int, templatable *config.TemplatableAnaly
 	}
 	id := fmt.Sprintf("log-%d", i)
 	runner := func(ctx context.Context, query string) (bool, string, error) {
+		if cfg.Timeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, time.Duration(cfg.Timeout))
+			defer cancel()
+		}
 		return provider.Evaluate(ctx, query)
 	}
 	return newAnalyzer(id, provider.Type(), cfg.Query, runner, time.Duration(cfg.Interval), cfg.FailureLimit, cfg.SkipOnNoData, e.Logger, e.LogPersister), nil
