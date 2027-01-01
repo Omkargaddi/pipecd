@@ -246,6 +246,7 @@ func (t *Trigger) checkRepoCandidates(ctx context.Context, repoID string, cs []c
 				t.logger.Error(msg, zap.Error(err))
 			}
 
+			t.reportCommandFailure(ctx, c, "Unable to load application configuration")
 			continue
 		}
 
@@ -308,6 +309,7 @@ func (t *Trigger) checkRepoCandidates(ctx context.Context, repoID string, cs []c
 			msg := fmt.Sprintf("failed to build deployment for application %s: %v", app.Id, err)
 			t.notifyDeploymentTriggerFailed(app, appCfg, msg, headCommit)
 			t.logger.Error(msg, zap.Error(err))
+			t.reportCommandFailure(ctx, c, "Unable to build deployment")
 			continue
 		}
 
@@ -319,6 +321,9 @@ func (t *Trigger) checkRepoCandidates(ctx context.Context, repoID string, cs []c
 				msg := fmt.Sprintf("failed to trigger application %s and its deployment chain: %v", app.Id, err)
 				t.notifyDeploymentTriggerFailed(app, appCfg, msg, headCommit)
 				t.logger.Error(msg, zap.Error(err))
+				if !pipedservice.Retriable(err) {
+					t.reportCommandFailure(ctx, c, "Unable to create deployment chain")
+				}
 				continue
 			}
 		} else {
@@ -327,6 +332,9 @@ func (t *Trigger) checkRepoCandidates(ctx context.Context, repoID string, cs []c
 				msg := fmt.Sprintf("failed to trigger application %s: %v", app.Id, err)
 				t.notifyDeploymentTriggerFailed(app, appCfg, msg, headCommit)
 				t.logger.Error(msg, zap.Error(err))
+				if !pipedservice.Retriable(err) {
+					t.reportCommandFailure(ctx, c, "Unable to create deployment")
+				}
 				continue
 			}
 		}
@@ -354,6 +362,16 @@ func (t *Trigger) checkRepoCandidates(ctx context.Context, repoID string, cs []c
 	}
 
 	return nil
+}
+
+func (t *Trigger) reportCommandFailure(ctx context.Context, c candidate, reason string) {
+	if !c.HasCommand() || ctx.Err() != nil {
+		return
+	}
+	metadata := map[string]string{model.MetadataKeyCommandFailureReason: reason}
+	if err := c.command.Report(ctx, model.CommandStatus_COMMAND_FAILED, metadata, nil); err != nil {
+		t.logger.Error("failed to report command status", zap.String("command-id", c.command.Id), zap.Error(err))
+	}
 }
 
 // listCommandCandidates finds all applications that have been commanded to sync.
